@@ -49,31 +49,36 @@ class AssetViewModel extends ChangeNotifier {
     }).toList();
   }
 
-  // Initial Load: Pehle SQLite load karo, phir API se refresh try karo
+  // Offline-first load: SQLite turant dikhao, phir background mein assets + audits merge karo
   Future<void> loadAssets({bool forceRefresh = false}) async {
-    _isLoading = true;
     _errorMessage = null;
+
+    try {
+      _allAssets = await _dbHelper.getAllAssets();
+    } catch (e) {
+      _errorMessage = 'Database error: $e';
+      _isLoading = false;
+      notifyListeners();
+      return;
+    }
+
+    if (_allAssets.isEmpty || forceRefresh) {
+      _isLoading = true;
+    } else {
+      _isLoading = false;
+    }
     notifyListeners();
 
     try {
-      // Pehle local SQLite data dikha do (offline-first)
+      final apiAssets = await _apiService.fetchAssetsWithAudits();
+      await _dbHelper.upsertAssetsFromApi(apiAssets);
       _allAssets = await _dbHelper.getAllAssets();
-
-      // Agar local empty hai ya user ne refresh dabaya hai toh API call karo
-      if (_allAssets.isEmpty || forceRefresh) {
-        try {
-          final apiAssets = await _apiService.fetchAssets();
-          await _dbHelper.upsertAssetsFromApi(apiAssets);
-          _allAssets = await _dbHelper.getAllAssets();
-        } catch (apiError) {
-          // Agar offline hain aur local data bhi nahi hai, tabhi error dikhao
-          if (_allAssets.isEmpty) {
-            _errorMessage = 'Offline mode: No local assets found. Connect to internet to download.';
-          }
-        }
+      _errorMessage = null;
+    } catch (_) {
+      if (_allAssets.isEmpty) {
+        _errorMessage =
+        'Offline mode: No local assets found. Connect to internet to download.';
       }
-    } catch (e) {
-      _errorMessage = 'Database error: $e';
     } finally {
       _isLoading = false;
       notifyListeners();
@@ -111,7 +116,7 @@ class AssetViewModel extends ChangeNotifier {
     return true;
   }
 
-  // Sync Now Logic
+  // Sync Now Logic (Cross-device duplicate prevention included)
   Future<String> syncPendingAudits() async {
     final pendingList = await _dbHelper.getPendingSyncAssets();
     if (pendingList.isEmpty) {
@@ -121,10 +126,27 @@ class AssetViewModel extends ChangeNotifier {
     _isSyncing = true;
     notifyListeners();
 
+    // POST karne se pehle server audits check karo (duplicate POST prevent karne ke liye)
+    Map< String, Map< String, dynamic > >? serverAudits;
+    try {
+      serverAudits = await _apiService.fetchAuditsMap();
+    } catch (_) {
+      serverAudits = null;
+    }
+
     int successCount = 0;
+    int alreadySyncedCount = 0;
     int failCount = 0;
 
     for (var asset in pendingList) {
+      final existingAudit = serverAudits?[asset.assetId];
+      if (existingAudit != null) {
+        asset.applyServerAudit(existingAudit);
+        await _dbHelper.saveAudit(asset);
+        alreadySyncedCount++;
+        continue;
+      }
+
       final isSuccess = await _apiService.submitAudit(asset);
       if (isSuccess) {
         await _dbHelper.updateSyncStatus(asset.assetId, 'synced');
@@ -139,10 +161,12 @@ class AssetViewModel extends ChangeNotifier {
     _isSyncing = false;
     notifyListeners();
 
-    if (failCount == 0) {
+    if (failCount == 0 && alreadySyncedCount == 0) {
       return 'Successfully synced $successCount audit(s).';
+    } else if (failCount == 0) {
+      return 'Synced: $successCount | Already synced on server: $alreadySyncedCount';
     } else {
-      return 'Synced: $successCount | Failed: $failCount (Check internet & retry)';
+      return 'Synced: $successCount | Already synced: $alreadySyncedCount | Failed: $failCount (Check internet & retry)';
     }
   }
 }

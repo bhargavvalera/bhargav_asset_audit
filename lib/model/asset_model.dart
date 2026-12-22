@@ -27,17 +27,31 @@ class AssetModel {
 
   // API JSON -> Model
   factory AssetModel.fromJson(Map<String, dynamic> json) {
-    final audited = json['isAudited'] == true;
+    final audited = json['isAudited'] == true ||
+        json['isAudited'] == 'true' ||
+        json['isAudited'] == 1;
     return AssetModel(
-      assetId: json['assetId'].toString(),
+      assetId: (json['assetId'] ?? json['id'] ?? '').toString(),
       assetCode: json['assetCode'] ?? '',
       assetName: json['assetName'] ?? '',
       category: json['category'] ?? '',
       location: json['location'] ?? '',
       rfidTag: json['rfidTag'] ?? '',
       isAudited: audited,
+      condition: json['condition']?.toString(),
+      remarks: json['remarks']?.toString(),
+      auditedAt: json['auditedAt']?.toString(),
       syncStatus: audited ? 'synced' : 'none',
     );
+  }
+
+  // Merge server audit log record onto this asset
+  void applyServerAudit(Map<String, dynamic> audit) {
+    isAudited = true;
+    condition = audit['condition']?.toString() ?? condition;
+    remarks = audit['remarks']?.toString() ?? '';
+    auditedAt = audit['auditedAt']?.toString() ?? auditedAt;
+    syncStatus = 'synced';
   }
 
   // SQLite Map -> Model

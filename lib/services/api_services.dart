@@ -24,6 +24,67 @@ class ApiService {
     }
   }
 
+  // GET /api/audits -> latest audit record mapped by assetId
+Future< Map< String, Map< String, dynamic > > > fetchAuditsMap() async {
+    try {
+      final response = await http
+          .get(Uri.parse('$baseUrl/audits'))
+          .timeout(const Duration(seconds: 10));
+
+      if (response.statusCode == 200) {
+        final List<dynamic> data = json.decode(response.body);
+        final Map<String, Map<String, dynamic>> auditMap = {};
+
+        for (final item in data) {
+          if (item is! Map) continue;
+          final record = Map<String, dynamic>.from(item);
+          final assetId = record['assetId']?.toString();
+          if (assetId == null || assetId.isEmpty) continue;
+
+          if (!auditMap.containsKey(assetId)) {
+            auditMap[assetId] = record;
+          } else {
+            final existingTime = DateTime.tryParse(
+              auditMap[assetId]!['auditedAt']?.toString() ?? '',
+            );
+            final newTime = DateTime.tryParse(
+              record['auditedAt']?.toString() ?? '',
+            );
+            if (newTime != null &&
+                (existingTime == null || newTime.isAfter(existingTime))) {
+              auditMap[assetId] = record;
+            }
+          }
+        }
+        return auditMap;
+      } else {
+        throw Exception('Failed to load audits (Status: ${response.statusCode})');
+      }
+    } catch (e) {
+      throw Exception('Network error: Unable to load audits.');
+    }
+  }
+
+  // GET /api/assets + GET /api/audits merged in parallel
+  Future<List<AssetModel>> fetchAssetsWithAudits() async {
+    final results = await Future.wait<dynamic>([
+      fetchAssets(),
+      fetchAuditsMap(),
+    ]);
+
+    final assets = results[0] as List<AssetModel>;
+    final auditsMap = results[1] as Map<String, Map<String, dynamic>>;
+
+    for (final asset in assets) {
+      final audit = auditsMap[asset.assetId];
+      if (audit != null) {
+        asset.applyServerAudit(audit);
+      }
+    }
+
+    return assets;
+  }
+
   // POST /api/audits
   Future<bool> submitAudit(AssetModel asset) async {
     try {
